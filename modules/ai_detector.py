@@ -1,21 +1,18 @@
-"""AI-generated image detection module combining SigLIP AI detector and Gemini Vision.
+"""AI-generated image detection module combining OpenFake SwinV2 and Gemini Vision.
 
 Pretrained Hugging Face Model:
-    - Model ID: ``Ateeqq/ai-vs-human-image-detector``
-      (``SiglipForImageClassification``, Apache-2.0 license).
-    - Training Data: 120,000 balanced images (60,000 AI-generated across Midjourney,
-      Stable Diffusion, and DALL-E; 60,000 real photographs).
-    - Input Preprocessing: ``AutoImageProcessor`` resizing and normalizing to 224x224 RGB
-      (mean=(0.5, 0.5, 0.5), std=(0.5, 0.5, 0.5)).
-    - Label Mapping: ``0 -> "ai"``, ``1 -> "hum"`` (human/authentic).
-    - Temperature Scaling: Logits are scaled by ``DEFAULT_LOGIT_TEMPERATURE`` (1.8,
-      overridable via ``MYTHORA_LOGIT_TEMPERATURE`` or function argument) before
-      softmax to reduce overconfident saturation. Note: temperature-scaled softmax
-      scores are **experimental heuristic indicators**, NOT statistically calibrated
-      probabilities.
-    - Limitations: Performance can degrade on unseen generative architectures,
-      heavy social-media recompression, screenshots, or digital art/3D renders.
-    - Resource Requirements: ~370 MB initial download, ~1.2 GB RAM on CPU
+    - Model ID: ``bendavidsteel/openfake-swinv2-base``
+      (``Swinv2ForImageClassification``, ``microsoft/swinv2-base-patch4-window16-256``
+      backbone, CC-BY-NC-4.0 license).
+    - Training Data: OpenFake large-scale benchmark (modern generators including
+      FLUX, Midjourney, DALL-E 3, and Stable Diffusion vs. real photographs).
+    - Input Preprocessing: ``AutoImageProcessor`` resizing and normalizing to 256x256 RGB.
+    - Label Mapping: ``0 -> "real"``, ``1 -> "fake"``.
+    - Temperature Scaling: Logits are scaled by ``DEFAULT_LOGIT_TEMPERATURE = 2.0``
+      (as recommended by the OpenFake authors, overridable via ``MYTHORA_LOGIT_TEMPERATURE``)
+      before softmax. Note: scores remain **experimental heuristic indicators**, not
+      statistically guaranteed probabilities on arbitrary out-of-distribution uploads.
+    - Resource Requirements: ~350 MB initial download, ~1.2 GB RAM on CPU
       (CUDA GPU used automatically when available).
 """
 
@@ -30,22 +27,21 @@ from typing import Any
 from PIL import Image
 import streamlit as st
 
-HF_MODEL_ID = "Ateeqq/ai-vs-human-image-detector"
+HF_MODEL_ID = "bendavidsteel/openfake-swinv2-base"
 GEMINI_MODEL_ID = "gemini-2.5-flash"
-DEFAULT_LOGIT_TEMPERATURE = 1.8
+DEFAULT_LOGIT_TEMPERATURE = 2.0
 HF_TIMEOUT_SEC = 45
 GEMINI_TIMEOUT_SEC = 22
 
 HF_MODEL_INFO: dict[str, Any] = {
     "model_id": HF_MODEL_ID,
-    "architecture": "SigLIP Vision Transformer (224x224)",
-    "license": "Apache-2.0",
-    "resources": "~370 MB initial download, ~1.2 GB RAM (CPU) or CUDA GPU",
+    "architecture": "SwinV2-Base (256x256)",
+    "license": "CC-BY-NC-4.0",
+    "resources": "~350 MB initial download, ~1.2 GB RAM (CPU) or CUDA GPU",
     "limitations": [
-        "Trained on a 120k balanced dataset (Midjourney, Stable Diffusion, DALL-E vs. real photos); newer generators may behave differently.",
-        "Heavy JPEG compression, screenshots, resizing, or filters can shift predicted probabilities.",
-        "Digital illustrations, 3D renders, and heavily retouched photos may trigger false-positive AI scores.",
-        "Temperature-scaled softmax scores are uncalibrated experimental indicators, not true probabilities.",
+        "Trained on the OpenFake benchmark (FLUX, Midjourney, DALL-E, SDXL vs. real photos); edge-case generators may differ.",
+        "Extreme JPEG compression, heavy cropping, or graphic overlays can affect scores.",
+        "Temperature-scaled softmax scores are experimental indicators, not guaranteed proof.",
     ],
 }
 
