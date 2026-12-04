@@ -339,6 +339,11 @@ def render_overall_result_section(scoring_result: dict[str, Any]) -> dict[str, f
     score = float(scoring_result.get("trust_score", 50.0))
     show_pct = bool(scoring_result.get("show_score_percentage", False))
     strength = scoring_result.get("evidence_strength", "Weak")
+    confidence = scoring_result.get("confidence", "Low")
+    uncertainty = scoring_result.get("uncertainty", "High")
+    uncertainty_level = scoring_result.get("uncertainty_level", "neutral")
+    coverage_pct = float(scoring_result.get("coverage", 0.0)) * 100.0
+    model_agreement = scoring_result.get("model_agreement", "Unavailable")
     summary = scoring_result.get("summary", "")
     main_reasons = scoring_result.get("main_reasons") or []
     supporting = scoring_result.get("supporting_evidence") or []
@@ -412,6 +417,12 @@ def render_overall_result_section(scoring_result: dict[str, Any]) -> dict[str, f
             </div>
             <div class="progress-track">
                 <div class="progress-fill-animated" style="width:{score if show_pct else 50:.1f}%;background:{bar_bg};"></div>
+            </div>
+            <div style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-bottom:0.8rem;">
+                <span class="status-badge neutral">Coverage: {coverage_pct:.0f}%</span>
+                <span class="status-badge neutral">Models: {html.escape(model_agreement)}</span>
+                <span class="status-badge neutral">Confidence: {html.escape(confidence)}</span>
+                <span class="status-badge {html.escape(uncertainty_level)}">Uncertainty: {html.escape(uncertainty)}</span>
             </div>
             <p style="color:#252A22;font-size:0.95rem;margin:0 0 0.85rem 0;line-height:1.6;">
                 {html.escape(summary)}

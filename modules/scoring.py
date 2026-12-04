@@ -15,6 +15,25 @@ DEFAULT_WEIGHTS: dict[str, float] = {
     "ela": 0.10,
 }
 
+# Heuristic decision thresholds (experimental indicators, not statistically calibrated).
+DEFAULT_THRESHOLDS: dict[str, float] = {
+    # Minimum fraction of configured signal weight required for a decisive verdict.
+    "min_coverage": 0.50,
+    # Coverage required for "Strong" evidence strength.
+    "strong_coverage": 0.70,
+    # Cross-signal standard deviation above which evidence is treated as conflicting.
+    "max_signal_std": 26.0,
+    # Minimum weighted indicator score for LIKELY AUTHENTIC.
+    "authentic_min_score": 65.0,
+    # Maximum weighted indicator score for LIKELY AI-GENERATED.
+    "ai_max_score": 42.0,
+    # Minimum single-model AI score required when Gemini corroboration is unavailable.
+    "single_model_ai_min_prob": 0.85,
+    # Score cutoffs for "Strong" evidence strength.
+    "strong_authentic_score": 74.0,
+    "strong_ai_score": 30.0,
+}
+
 SIGNAL_LABELS: dict[str, str] = {
     "huggingface": "AI Generation Analysis",
     "metadata": "Image Information",
@@ -190,13 +209,20 @@ def compute_authenticity_score(
     ela_result: dict[str, Any] | None = None,
     ai_result: dict[str, Any] | None = None,
     weights: dict[str, float] | None = None,
+    thresholds: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Combine independent evidence sources into one of three calibrated verdicts."""
+    """Combine independent evidence sources into one of three transparent verdicts."""
     active_weights = dict(DEFAULT_WEIGHTS)
     if weights:
         for k, v in weights.items():
             if k in active_weights and v >= 0:
                 active_weights[k] = float(v)
+
+    active_thresholds = dict(DEFAULT_THRESHOLDS)
+    if thresholds:
+        for k, v in thresholds.items():
+            if k in active_thresholds:
+                active_thresholds[k] = float(v)
 
     hf_raw = (ai_result or {}).get("huggingface")
     gem_raw = (ai_result or {}).get("gemini")
@@ -297,24 +323,38 @@ def compute_authenticity_score(
         ai_metadata_flag = meta_integ == "AI Tool Tagged"
 
         hf_ai_prob = float(hf_raw.get("ai_probability", 0.5)) if hf_ok else 0.5
-        ai_corroborated = (gem_ok and gem_cls == "AI-Generated") or (hf_ai_prob >= 0.85)
+        ai_corroborated = (gem_ok and gem_cls == "AI-Generated") or (
+            hf_ai_prob >= active_thresholds["single_model_ai_min_prob"]
+        )
+        has_authentic_visual_signal = (
+            (hf_ok and hf_cls == "Potentially Authentic")
+            or (gem_ok and gem_cls == "Potentially Authentic")
+        )
 
         # Determine one of the 3 final verdicts
         if ai_metadata_flag:
             assessment = VERDICT_AI
             assessment_level = "danger"
-        elif coverage < 0.50 or ai_conflict or camera_vs_ai_conflict or signal_std > 26.0:
+        elif (
+            coverage < active_thresholds["min_coverage"]
+            or ai_conflict
+            or camera_vs_ai_conflict
+            or signal_std > active_thresholds["max_signal_std"]
+        ):
             assessment = VERDICT_INCONCLUSIVE
             assessment_level = "neutral"
-        elif hf_ok and hf_cls == "AI-Generated" and hf_unc != "High" and ai_corroborated and trust_score <= 42.0:
+        elif (
+            hf_ok
+            and hf_cls == "AI-Generated"
+            and hf_unc != "High"
+            and ai_corroborated
+            and trust_score <= active_thresholds["ai_max_score"]
+        ):
             assessment = VERDICT_AI
             assessment_level = "danger"
         elif (
-            trust_score >= 65.0
-            and (
-                (hf_ok and hf_cls == "Potentially Authentic")
-                or (has_real_camera and not (hf_ok and hf_cls == "AI-Generated"))
-            )
+            trust_score >= active_thresholds["authentic_min_score"]
+            and has_authentic_visual_signal
         ):
             assessment = VERDICT_AUTHENTIC
             assessment_level = "good"
@@ -345,12 +385,15 @@ def compute_authenticity_score(
                     supporting_evidence.append(msg)
 
         # Evidence Strength (Strong / Moderate / Weak)
-        if assessment == VERDICT_INCONCLUSIVE or coverage < 0.50:
+        if assessment == VERDICT_INCONCLUSIVE or coverage < active_thresholds["min_coverage"]:
             evidence_strength = "Weak"
         elif (
-            coverage >= 0.70
+            coverage >= active_thresholds["strong_coverage"]
             and not conflicting_evidence
-            and (trust_score >= 74.0 or trust_score <= 30.0)
+            and (
+                trust_score >= active_thresholds["strong_authentic_score"]
+                or trust_score <= active_thresholds["strong_ai_score"]
+            )
         ):
             evidence_strength = "Strong"
         else:
@@ -370,7 +413,11 @@ def compute_authenticity_score(
             uncertainty = "Low"
             uncertainty_level = "good"
 
-        show_score_percentage = coverage >= 0.50 and not ai_conflict and not camera_vs_ai_conflict
+        show_score_percentage = (
+            coverage >= active_thresholds["min_coverage"]
+            and not ai_conflict
+            and not camera_vs_ai_conflict
+        )
 
         # Main reasons & plain-English summary
         if assessment == VERDICT_AUTHENTIC:
@@ -411,6 +458,11 @@ def compute_authenticity_score(
                 "this image as authentic or AI-generated."
             )
 
+    model_agreement = (
+        (ai_result or {}).get("comparison", {}).get("agreement")
+        or ("Single Check Only" if (hf_ok ^ gem_ok) else ("Unavailable" if not (hf_ok or gem_ok) else "Checked"))
+    )
+
     return {
         "trust_score": trust_score,
         "score_label": "Experimental Indicator (Uncalibrated)",
@@ -421,6 +473,7 @@ def compute_authenticity_score(
         "confidence": confidence,
         "uncertainty": uncertainty,
         "uncertainty_level": uncertainty_level,
+        "model_agreement": model_agreement,
         "coverage": round(coverage, 3),
         "signal_std": round(signal_std, 2),
         "main_reasons": main_reasons,

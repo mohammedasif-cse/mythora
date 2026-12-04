@@ -11,7 +11,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 import streamlit as st
 import streamlit.components.v1 as components
 
-from modules.ai_detector import detect_ai_artifacts
+from modules.ai_detector import _get_gemini_api_key, detect_ai_artifacts
 from modules.ela import run_ela
 from modules.metadata import extract_metadata
 from modules.report import generate_reference_id, generate_report
@@ -40,8 +40,15 @@ load_dotenv(BASE_DIR / ".env")
 
 
 def _get_max_file_size_mb() -> int:
-    """Parse max upload size from environment with safe fallback."""
-    raw_value = os.getenv("MYTHORA_MAX_FILE_SIZE_MB", "20")
+    """Parse max upload size from environment or Streamlit Secrets with safe fallback."""
+    raw_value = os.getenv("MYTHORA_MAX_FILE_SIZE_MB", "")
+    if not raw_value:
+        try:
+            raw_value = str(st.secrets.get("MYTHORA_MAX_FILE_SIZE_MB", "") or "")
+        except Exception:
+            raw_value = ""
+    if not raw_value:
+        raw_value = "20"
     try:
         parsed = int(raw_value)
         return parsed if parsed > 0 else 20
@@ -204,7 +211,7 @@ def _render_settings_dialog(max_file_size_mb: int) -> None:
     )
 
     st.markdown("#### AI Review Information")
-    gemini_configured = bool((os.getenv("GEMINI_API_KEY") or "").strip())
+    gemini_configured = bool(_get_gemini_api_key())
     if gemini_configured:
         st.success(
             "Optional external AI visual review is enabled. When you run an analysis, "
