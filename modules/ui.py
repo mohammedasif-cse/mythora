@@ -926,3 +926,96 @@ def render_footer() -> None:
         """,
         unsafe_allow_html=True,
     )
+
+
+def render_diagnostic_panel(
+    metadata: dict[str, Any] | None,
+    ela: dict[str, Any] | None,
+    ai_detector: dict[str, Any] | None,
+    scoring_result: dict[str, Any],
+) -> None:
+    """Render a developer-only diagnostic panel with raw detector & scoring internals."""
+    with st.expander("Developer Diagnostic Panel (Raw Outputs)", expanded=True):
+        hf = (ai_detector or {}).get("huggingface", {})
+        gem = (ai_detector or {}).get("gemini", {})
+
+        st.markdown("#### Hugging Face")
+        st.json(
+            {
+                "available": hf.get("available", False),
+                "status": hf.get("status"),
+                "model_id": hf.get("model_id"),
+                "id2label": hf.get("id2label"),
+                "raw_logits": hf.get("raw_logits"),
+                "raw_softmax_probs": hf.get("raw_softmax_probs"),
+                "scaled_probs": hf.get("scaled_probs"),
+                "temperature": hf.get("temperature"),
+                "ai_probability": hf.get("ai_probability"),
+                "authentic_probability": hf.get("authentic_probability"),
+                "predicted_class": hf.get("predicted_class"),
+                "classification": hf.get("classification"),
+                "uncertainty": hf.get("uncertainty"),
+                "view_spread": hf.get("view_spread"),
+                "error": hf.get("error"),
+            }
+        )
+
+        st.markdown("#### Gemini")
+        st.json(
+            {
+                "available": gem.get("available", False),
+                "status": gem.get("status"),
+                "raw_classification": gem.get("raw_classification"),
+                "classification": gem.get("classification"),
+                "ai_likelihood": gem.get("ai_probability"),
+                "human_likelihood": gem.get("authentic_probability"),
+                "uncertainty": gem.get("uncertainty"),
+                "error": gem.get("error"),
+            }
+        )
+
+        st.markdown("#### Metadata")
+        meta_ind = (metadata or {}).get("indicators", {})
+        meta_cam = (metadata or {}).get("camera", {})
+        meta_sw = (metadata or {}).get("software", {})
+        st.json(
+            {
+                "integrity": meta_ind.get("integrity"),
+                "camera_make": meta_cam.get("make"),
+                "camera_model": meta_cam.get("model"),
+                "availability_score": meta_ind.get("availability_score"),
+                "ai_tool_tagged": meta_ind.get("integrity") == "AI Tool Tagged",
+                "detected_tools": meta_sw.get("detected_tools"),
+                "notes": meta_ind.get("notes"),
+            }
+        )
+
+        st.markdown("#### ELA")
+        st.json(
+            {
+                "pattern_label": (ela or {}).get("explanation", {}).get("pattern_label"),
+                "metrics": (ela or {}).get("metrics"),
+                "notes": (ela or {}).get("explanation", {}).get("notes"),
+            }
+        )
+
+        st.markdown("#### Final Scoring")
+        st.json(
+            {
+                "final_verdict": scoring_result.get("assessment"),
+                "trust_score": scoring_result.get("trust_score"),
+                "coverage": scoring_result.get("coverage"),
+                "signal_std": scoring_result.get("signal_std"),
+                "triggered_conditions": scoring_result.get("triggered_conditions"),
+                "signals": [
+                    {
+                        "key": s.get("key"),
+                        "available": s.get("available"),
+                        "score": s.get("score"),
+                        "effective_weight": s.get("effective_weight"),
+                        "contribution": s.get("contribution"),
+                    }
+                    for s in scoring_result.get("signals", [])
+                ],
+            }
+        )

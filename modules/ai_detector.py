@@ -209,9 +209,11 @@ def _run_hf_detector(
 
         with torch.no_grad():
             logits = model(**inputs).logits
-            per_view_probs = torch.softmax(logits / active_temp, dim=-1).cpu().tolist()
             avg_logits = logits.mean(dim=0, keepdim=True)
+            raw_softmax = torch.softmax(avg_logits, dim=-1)[0].cpu().tolist()
+            per_view_probs = torch.softmax(logits / active_temp, dim=-1).cpu().tolist()
             scaled_probs = torch.softmax(avg_logits / active_temp, dim=-1)[0].cpu().tolist()
+            raw_logits_list = [round(float(v), 4) for v in avg_logits[0].cpu().tolist()]
     except Exception as exc:
         return {
             "available": False,
@@ -224,11 +226,13 @@ def _run_hf_detector(
     ai_prob = 0.0
     authentic_prob = 0.0
     raw_scores: dict[str, float] = {}
+    raw_softmax_scores: dict[str, float] = {}
     ai_indices: list[int] = []
 
     for idx, score in enumerate(scaled_probs):
         label = str(id2label.get(idx, id2label.get(str(idx), f"class_{idx}"))).strip()
         raw_scores[label] = round(float(score), 4)
+        raw_softmax_scores[label] = round(float(raw_softmax[idx]), 4)
         if _is_ai_label(label):
             ai_prob = max(ai_prob, float(score))
             ai_indices.append(idx)
@@ -267,9 +271,17 @@ def _run_hf_detector(
         uncertainty = "High"
         classification = "Uncertain / Borderline"
 
+    pred_idx = int(max(range(len(scaled_probs)), key=lambda i: scaled_probs[i]))
+    predicted_class = str(id2label.get(pred_idx, id2label.get(str(pred_idx), f"class_{pred_idx}"))).strip()
+
     return {
         "available": True,
         "model_id": HF_MODEL_ID,
+        "id2label": {str(k): str(v) for k, v in id2label.items()},
+        "raw_logits": raw_logits_list,
+        "raw_softmax_probs": raw_softmax_scores,
+        "scaled_probs": raw_scores,
+        "predicted_class": predicted_class,
         "device": device_label,
         "status": "ok",
         "classification": classification,
@@ -334,6 +346,7 @@ def _parse_gemini_json(raw_text: str) -> dict[str, Any]:
 
     return {
         "classification": classification,
+        "raw_classification": raw_cls or classification,
         "ai_likelihood": ai_likelihood,
         "confidence": confidence,
         "uncertainty": uncertainty,
@@ -414,6 +427,7 @@ def _run_gemini_vision(image: Image.Image) -> dict[str, Any]:
         "model_id": GEMINI_MODEL_ID,
         "status": "ok",
         "classification": validated["classification"],
+        "raw_classification": validated["raw_classification"],
         "confidence": round(validated["confidence"], 4),
         "ai_probability": round(ai_likelihood, 4),
         "authentic_probability": round(1.0 - ai_likelihood, 4),

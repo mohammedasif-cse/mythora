@@ -191,21 +191,32 @@ def _resolve_location_name(lat: float, lon: float) -> tuple[str | None, str]:
 def _detect_software_signals(
     exif_software: str | None, container_info: dict[str, str]
 ) -> dict[str, Any]:
-    """Identify editing or AI-generation software from EXIF and container tags."""
-    candidates: list[str] = []
+    """Identify editing or AI-generation software from EXIF and container software tags."""
+    software_candidates: list[str] = []
     if exif_software:
-        candidates.append(exif_software)
+        software_candidates.append(exif_software)
 
-    for key in ("Software", "CreatorTool", "parameters", "Comment", "Description", "XML:com.adobe.xmp"):
+    # Scan only software/generator fields (never photo captions like Description/Comment)
+    for key in ("Software", "CreatorTool", "parameters"):
         if key in container_info:
-            candidates.append(container_info[key])
+            software_candidates.append(container_info[key])
 
-    combined_lower = " ".join(candidates).lower()
+    xmp_text = container_info.get("XML:com.adobe.xmp", "")
+    if xmp_text:
+        for tag in ("CreatorTool", "SoftwareAgent"):
+            for m in re.finditer(rf"{tag}>([^<]+)<", xmp_text):
+                software_candidates.append(m.group(1).strip())
+
+    combined_lower = " ".join(software_candidates).lower()
     detected_editing = [
-        kw.title() for kw in EDITING_SOFTWARE_KEYWORDS if kw in combined_lower
+        kw.title()
+        for kw in EDITING_SOFTWARE_KEYWORDS
+        if re.search(rf"\b{re.escape(kw)}\b", combined_lower)
     ]
     detected_ai = [
-        kw.title() for kw in AI_SOFTWARE_KEYWORDS if kw in combined_lower
+        kw.title()
+        for kw in AI_SOFTWARE_KEYWORDS
+        if re.search(rf"\b{re.escape(kw)}\b", combined_lower)
     ]
 
     display_software = exif_software

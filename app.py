@@ -20,6 +20,7 @@ from modules.ui import (
     inject_custom_cursor,
     load_custom_css,
     render_ai_generation_card,
+    render_diagnostic_panel,
     render_file_info_card,
     render_footer,
     render_image_editing_card,
@@ -199,6 +200,11 @@ def _render_settings_dialog(max_file_size_mb: int) -> None:
         key="pref_reduced_motion",
         help="Disables decorative motion and custom cursor effects.",
     )
+    st.toggle(
+        "Developer diagnostic panel",
+        key="pref_debug_panel",
+        help="Show raw detector logits, metadata flags, ELA metrics, and scoring triggers.",
+    )
 
     st.markdown("---")
     st.markdown("#### Upload & Privacy Information")
@@ -244,6 +250,8 @@ def main() -> None:
         st.session_state["pref_cursor"] = True
     if "pref_reduced_motion" not in st.session_state:
         st.session_state["pref_reduced_motion"] = False
+    if "pref_debug_panel" not in st.session_state:
+        st.session_state["pref_debug_panel"] = os.getenv("MYTHORA_DEBUG", "false").lower() == "true"
 
     load_custom_css(ASSETS_DIR / "styles.css")
     _apply_motion_preferences()
@@ -475,6 +483,14 @@ def main() -> None:
         )
 
         render_image_information_card(cache.get("data"))
+
+        if st.session_state.get("pref_debug_panel", False):
+            render_diagnostic_panel(
+                metadata=cache.get("data"),
+                ela=active_ela,
+                ai_detector=ai_cache.get("data"),
+                scoring_result=scoring_result,
+            )
 
         ref_id = st.session_state.get("report_ref_id")
         if not ref_id:

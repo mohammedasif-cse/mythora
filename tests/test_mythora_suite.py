@@ -118,13 +118,36 @@ class TestMythoraSuite(unittest.TestCase):
         )
         self.assertEqual(res["assessment"], VERDICT_INCONCLUSIVE)
 
-    def test_ai_tool_metadata_flags_ai(self) -> None:
+    def test_ai_tool_metadata_alone_not_unconditional_ai(self) -> None:
         meta = {
             "camera": {},
             "indicators": {"integrity": "AI Tool Tagged", "availability_score": 1},
         }
+        # Metadata alone without visual corroboration should not blindly force AI verdict
         res = compute_authenticity_score(metadata_result=meta, ela_result=None, ai_result=None)
-        self.assertEqual(res["assessment"], VERDICT_AI)
+        self.assertEqual(res["assessment"], VERDICT_INCONCLUSIVE)
+
+    def test_uncorroborated_hf_ai_prediction_is_inconclusive(self) -> None:
+        ai = {
+            "huggingface": {
+                "available": True,
+                "classification": "AI-Generated",
+                "ai_probability": 0.94,
+                "authentic_probability": 0.06,
+                "uncertainty": "Low",
+            },
+            "gemini": {"available": False, "status": "missing_api_key"},
+        }
+        res = compute_authenticity_score(metadata_result=None, ela_result=None, ai_result=ai)
+        self.assertEqual(res["assessment"], VERDICT_INCONCLUSIVE)
+
+    def test_caption_words_do_not_trigger_ai_metadata(self) -> None:
+        img = Image.new("RGB", (128, 128), (20, 40, 20))
+        img.info["Description"] = "A photograph of fireflies near Leonardo da Vinci museum"
+        img.info["Comment"] = "Influx of tourists"
+        meta = extract_metadata(img)
+        self.assertFalse(meta["software"]["has_ai_signature"])
+        self.assertNotEqual(meta["indicators"]["integrity"], "AI Tool Tagged")
 
     def test_conflicting_detector_results_produce_inconclusive(self) -> None:
         ai = {

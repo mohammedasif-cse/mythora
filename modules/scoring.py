@@ -287,6 +287,7 @@ def compute_authenticity_score(
     supporting_evidence: list[str] = []
     conflicting_evidence: list[str] = []
     main_reasons: list[str] = []
+    triggered_conditions: list[str] = []
 
     if not available_scores:
         trust_score = 50.0
@@ -323,8 +324,17 @@ def compute_authenticity_score(
         ai_metadata_flag = meta_integ == "AI Tool Tagged"
 
         hf_ai_prob = float(hf_raw.get("ai_probability", 0.5)) if hf_ok else 0.5
-        ai_corroborated = (gem_ok and gem_cls == "AI-Generated") or (
-            hf_ai_prob >= active_thresholds["single_model_ai_min_prob"]
+        # An AI verdict requires corroboration across independent signals:
+        # either HF + Gemini agree on AI-Generated, or AI metadata + HF/Gemini agree.
+        # A single uncorroborated HF prediction alone is NOT sufficient for LIKELY AI-GENERATED.
+        ai_corroborated = (
+            (hf_ok and hf_cls == "AI-Generated" and gem_ok and gem_cls == "AI-Generated")
+            or (ai_metadata_flag and (hf_cls == "AI-Generated" or gem_cls == "AI-Generated"))
+        )
+        metadata_vs_visual_conflict = ai_metadata_flag and (
+            has_real_camera
+            or hf_cls == "Potentially Authentic"
+            or gem_cls == "Potentially Authentic"
         )
         has_authentic_visual_signal = (
             (hf_ok and hf_cls == "Potentially Authentic")
@@ -332,33 +342,57 @@ def compute_authenticity_score(
         )
 
         # Determine one of the 3 final verdicts
-        if ai_metadata_flag:
-            assessment = VERDICT_AI
-            assessment_level = "danger"
-        elif (
+        if (
             coverage < active_thresholds["min_coverage"]
             or ai_conflict
             or camera_vs_ai_conflict
+            or metadata_vs_visual_conflict
             or signal_std > active_thresholds["max_signal_std"]
         ):
+            if coverage < active_thresholds["min_coverage"]:
+                triggered_conditions.append(
+                    f"coverage ({coverage:.2f}) < min_coverage ({active_thresholds['min_coverage']})"
+                )
+            if ai_conflict:
+                triggered_conditions.append(f"ai_conflict == True (HF={hf_cls}, Gemini={gem_cls})")
+            if camera_vs_ai_conflict:
+                triggered_conditions.append("camera_vs_ai_conflict == True (real camera EXIF vs HF AI-Generated)")
+            if metadata_vs_visual_conflict:
+                triggered_conditions.append("metadata_vs_visual_conflict == True (AI metadata conflicts with authentic/camera signal)")
+            if signal_std > active_thresholds["max_signal_std"]:
+                triggered_conditions.append(
+                    f"signal_std ({signal_std:.2f}) > max_signal_std ({active_thresholds['max_signal_std']})"
+                )
             assessment = VERDICT_INCONCLUSIVE
             assessment_level = "neutral"
         elif (
-            hf_ok
-            and hf_cls == "AI-Generated"
+            ai_corroborated
             and hf_unc != "High"
-            and ai_corroborated
             and trust_score <= active_thresholds["ai_max_score"]
         ):
+            triggered_conditions.append(
+                f"ai_corroborated==True (hf_ai_prob={hf_ai_prob:.2f}) & trust_score ({trust_score}) <= {active_thresholds['ai_max_score']}"
+            )
             assessment = VERDICT_AI
             assessment_level = "danger"
         elif (
             trust_score >= active_thresholds["authentic_min_score"]
             and has_authentic_visual_signal
         ):
+            triggered_conditions.append(
+                f"trust_score ({trust_score}) >= {active_thresholds['authentic_min_score']} & has_authentic_visual_signal==True"
+            )
             assessment = VERDICT_AUTHENTIC
             assessment_level = "good"
         else:
+            if hf_ok and hf_cls == "AI-Generated" and not ai_corroborated:
+                triggered_conditions.append(
+                    f"uncorroborated_hf_ai (hf_ai_prob={hf_ai_prob:.2f}, gem_ok={gem_ok}, ai_metadata_flag={ai_metadata_flag}) -> INCONCLUSIVE"
+                )
+            else:
+                triggered_conditions.append(
+                    f"fallback_inconclusive (trust_score={trust_score}, hf_cls={hf_cls!r}, gem_cls={gem_cls!r})"
+                )
             assessment = VERDICT_INCONCLUSIVE
             assessment_level = "neutral"
 
@@ -479,6 +513,7 @@ def compute_authenticity_score(
         "main_reasons": main_reasons,
         "supporting_evidence": supporting_evidence,
         "conflicting_evidence": conflicting_evidence,
+        "triggered_conditions": triggered_conditions,
         "summary": summary,
         "signals": signals_out,
     }
