@@ -9,6 +9,7 @@ from typing import Any
 from dotenv import load_dotenv
 from PIL import Image, ImageOps, UnidentifiedImageError
 import streamlit as st
+import streamlit.components.v1 as components
 
 from modules.ai_detector import detect_ai_artifacts
 from modules.ela import run_ela
@@ -118,6 +119,104 @@ def _clear_analysis_state(reset_uploader: bool = False) -> None:
         st.session_state["uploader_nonce"] = st.session_state.get("uploader_nonce", 0) + 1
 
 
+def _remove_custom_cursor() -> None:
+    """Remove the custom cursor element when disabled in Settings."""
+    components.html(
+        """
+        <script>
+        (function() {
+            try {
+                const el = window.parent.document.getElementById('mythora-cursor-root');
+                if (el) el.remove();
+            } catch (_) {}
+        })();
+        </script>
+        """,
+        height=0,
+    )
+
+
+def _apply_motion_preferences() -> None:
+    """Apply user animation and reduced-motion preferences via CSS."""
+    anim_on = st.session_state.get("pref_animations", True)
+    reduced_motion = st.session_state.get("pref_reduced_motion", False)
+    if not anim_on or reduced_motion:
+        st.markdown(
+            """
+            <style>
+            *, *::before, *::after {
+                animation: none !important;
+                transition: none !important;
+            }
+            .hero-orb-1, .hero-orb-2 {
+                display: none !important;
+            }
+            </style>
+            """,
+            unsafe_allow_html=True,
+        )
+
+
+@st.dialog("Settings")
+def _render_settings_dialog(max_file_size_mb: int) -> None:
+    """Render the functional Settings modal."""
+    st.markdown("#### Appearance")
+    st.caption("Theme: **Pistachio × Burnt Orange**")
+    st.markdown(
+        """
+        <div class="swatch-row">
+            <span class="swatch-chip"><span class="swatch-dot" style="background:#F1F3E6;"></span>#F1F3E6</span>
+            <span class="swatch-chip"><span class="swatch-dot" style="background:#E5EBD7;"></span>#E5EBD7</span>
+            <span class="swatch-chip"><span class="swatch-dot" style="background:#C9D9A9;"></span>#C9D9A9</span>
+            <span class="swatch-chip"><span class="swatch-dot" style="background:#42563A;"></span>#42563A</span>
+            <span class="swatch-chip"><span class="swatch-dot" style="background:#E8793E;"></span>#E8793E</span>
+            <span class="swatch-chip"><span class="swatch-dot" style="background:#FFFDF7;"></span>#FFFDF7</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown("#### Animations & Accessibility")
+    st.toggle(
+        "Enable decorative animations",
+        key="pref_animations",
+        help="Controls floating hero accents, card transitions, and shimmer effects.",
+    )
+    st.toggle(
+        "Enable custom animated cursor (desktop)",
+        key="pref_cursor",
+        help="Shows a trailing ring cursor on desktop devices.",
+    )
+    st.toggle(
+        "Reduced motion mode",
+        key="pref_reduced_motion",
+        help="Disables decorative motion and custom cursor effects.",
+    )
+
+    st.markdown("---")
+    st.markdown("#### Upload & Privacy Information")
+    formats_str = ", ".join(fmt.upper() for fmt in SUPPORTED_FORMATS)
+    st.markdown(f"- **Supported formats:** {formats_str}")
+    st.markdown(f"- **Maximum file size:** {max_file_size_mb} MB")
+    st.markdown(
+        "- **Privacy:** Uploaded images are processed in memory for your active session "
+        "and are not permanently stored on disk."
+    )
+
+    st.markdown("#### AI Review Information")
+    gemini_configured = bool((os.getenv("GEMINI_API_KEY") or "").strip())
+    if gemini_configured:
+        st.success(
+            "Optional external AI visual review is enabled. When you run an analysis, "
+            "a compressed copy of the image is sent securely for supplementary visual review."
+        )
+    else:
+        st.info(
+            "Optional external AI visual review is not configured. Local image detection, "
+            "editing analysis, and image information checks still run normally."
+        )
+
+
 def main() -> None:
     """Configure and render the Mythora Streamlit application."""
     app_name = os.getenv(
@@ -132,9 +231,28 @@ def main() -> None:
         initial_sidebar_state="expanded",
     )
 
+    if "pref_animations" not in st.session_state:
+        st.session_state["pref_animations"] = True
+    if "pref_cursor" not in st.session_state:
+        st.session_state["pref_cursor"] = True
+    if "pref_reduced_motion" not in st.session_state:
+        st.session_state["pref_reduced_motion"] = False
+
     load_custom_css(ASSETS_DIR / "styles.css")
-    inject_custom_cursor()
-    render_topbar(app_name="Mythora", logo_path=ASSETS_DIR / "logo.svg")
+    _apply_motion_preferences()
+
+    if st.session_state["pref_cursor"] and not st.session_state["pref_reduced_motion"]:
+        inject_custom_cursor()
+    else:
+        _remove_custom_cursor()
+
+    nav_col1, nav_col2 = st.columns([5.2, 1.0], gap="small")
+    with nav_col1:
+        render_topbar(app_name="TruthLens · Mythora", logo_path=ASSETS_DIR / "logo.svg")
+    with nav_col2:
+        st.markdown("<div style='height:0.35rem;'></div>", unsafe_allow_html=True)
+        if st.button("⚙️ Settings", type="secondary", use_container_width=True, key="topbar_settings_btn"):
+            _render_settings_dialog(max_file_size_mb)
 
     if "uploader_nonce" not in st.session_state:
         st.session_state["uploader_nonce"] = 0
@@ -145,6 +263,10 @@ def main() -> None:
         supported_formats=SUPPORTED_FORMATS,
         has_results=has_results,
     )
+    with st.sidebar:
+        st.markdown("---")
+        if st.button("⚙️ Settings", type="secondary", use_container_width=True, key="sidebar_settings_btn"):
+            _render_settings_dialog(max_file_size_mb)
 
     # Landing Hero (always shown cleanly at top when no image is active)
     if not has_results:
