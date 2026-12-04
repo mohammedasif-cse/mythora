@@ -442,10 +442,10 @@ def main() -> None:
                 st.rerun()
 
         active_weights = {
-            "huggingface": float(st.session_state.get("w_hf", 0.40)),
-            "ela": float(st.session_state.get("w_ela", 0.25)),
+            "huggingface": float(st.session_state.get("w_hf", 0.50)),
             "metadata": float(st.session_state.get("w_meta", 0.20)),
-            "gemini": float(st.session_state.get("w_gem", 0.15)),
+            "gemini": float(st.session_state.get("w_gem", 0.20)),
+            "ela": float(st.session_state.get("w_ela", 0.10)),
         }
 
         scoring_result = compute_authenticity_score(

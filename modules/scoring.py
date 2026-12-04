@@ -1,86 +1,99 @@
-"""Calibrated, explainable evidence-scoring engine for Mythora."""
+"""Transparent, evidence-based scoring and verdict engine for Mythora."""
 
 import math
 from typing import Any
 
-# Supplementary Gemini visual review carries lower weight than dedicated
-# detection, compression analysis, and provenance signals.
+# Weights reflect independence and relevance to AI-vs-Authentic detection:
+# - Primary AI classifier carries the highest weight.
+# - Supplementary Gemini visual review and camera metadata carry moderate weight.
+# - ELA carries low weight for AI-vs-Authentic because uniform ELA occurs in
+#   both AI images and camera originals, while variance occurs in normal edits/resizes.
 DEFAULT_WEIGHTS: dict[str, float] = {
-    "huggingface": 0.40,
-    "ela": 0.25,
+    "huggingface": 0.50,
     "metadata": 0.20,
-    "gemini": 0.15,
+    "gemini": 0.20,
+    "ela": 0.10,
 }
 
 SIGNAL_LABELS: dict[str, str] = {
-    "metadata": "Image Information",
-    "ela": "Image Editing Analysis",
     "huggingface": "AI Generation Analysis",
+    "metadata": "Image Information",
     "gemini": "Supplementary Visual Review",
+    "ela": "Image Editing Analysis",
 }
+
+VERDICT_AUTHENTIC = "LIKELY AUTHENTIC"
+VERDICT_AI = "LIKELY AI-GENERATED"
+VERDICT_INCONCLUSIVE = "INCONCLUSIVE"
 
 
 def _score_metadata(metadata_result: dict[str, Any] | None) -> dict[str, Any]:
-    """Normalize provenance findings onto a 0-100 trust-alignment scale."""
+    """Normalize provenance findings onto a 0-100 indicator scale (50 = neutral)."""
     if not metadata_result:
         return {
             "key": "metadata",
             "label": SIGNAL_LABELS["metadata"],
             "available": False,
             "score": None,
-            "reason": "Image information could not be read and was excluded from weighting.",
+            "direction": "unavailable",
+            "reason": "Image information could not be read and was excluded.",
         }
 
     indicators = metadata_result.get("indicators", {})
     integrity = indicators.get("integrity", "Stripped / Missing")
+    camera = metadata_result.get("camera", {})
+    has_camera = bool(camera.get("make") or camera.get("model"))
     avail_score = int(indicators.get("availability_score", 0))
 
-    if integrity == "Consistent":
-        score = min(92.0, 74.0 + avail_score * 4.5)
+    if integrity == "AI Tool Tagged":
+        score = 5.0
+        direction = "ai"
+        reason = "File metadata explicitly references an AI image-generation tool."
+    elif integrity == "Consistent" and has_camera:
+        score = min(90.0, 76.0 + avail_score * 3.5)
+        direction = "authentic"
         reason = (
-            f"Camera details and timestamps are internally consistent ({avail_score}/4 indicators present)."
+            f"Consistent camera hardware and capture-date metadata found ({camera.get('display')})."
         )
-    elif integrity == "Modified Post-Capture":
-        score = 62.0
-        reason = "Modification date is later than capture date, consistent with normal saving or adjustment."
-    elif integrity == "Edited / Software Tagged":
-        score = 48.0
-        reason = "Editing software was noted in file details; legitimate photos are often edited."
-    elif integrity == "Stripped / Missing":
-        # Missing EXIF must NEVER classify an image as AI-generated or fake.
-        score = 50.0
+    elif integrity in ("Modified Post-Capture", "Edited / Software Tagged"):
+        score = 55.0
+        direction = "neutral"
         reason = (
-            "No camera or date details were embedded. Missing metadata is treated as neutral "
-            "(50/100), as screenshots and social media apps routinely strip it."
+            "Editing software or post-capture saving was recorded; common in genuine edited photos."
         )
     elif integrity == "Anomalous":
-        score = 28.0
-        reason = "File timestamps appear inconsistent (modified before capture)."
-    elif integrity == "AI Tool Tagged":
-        score = 10.0
-        reason = "File metadata explicitly references an AI image-generation tool."
+        score = 42.0
+        direction = "cautious"
+        reason = "Capture/modification timestamps are out of order, which reduces metadata reliability."
     else:
+        # Stripped / Missing EXIF is strictly neutral (never treated as AI-generated).
         score = 50.0
-        reason = "Image information yielded an inconclusive signal."
+        direction = "neutral"
+        reason = (
+            "No camera or date metadata was found (neutral 50/100; common in screenshots, "
+            "social media downloads, and AI images alike)."
+        )
 
     return {
         "key": "metadata",
         "label": SIGNAL_LABELS["metadata"],
         "available": True,
         "score": round(score, 1),
+        "direction": direction,
         "reason": reason,
     }
 
 
 def _score_ela(ela_result: dict[str, Any] | None) -> dict[str, Any]:
-    """Normalize editing/compression findings onto a 0-100 trust-alignment scale."""
+    """Normalize ELA findings onto a 0-100 scale without rewarding AI images."""
     if not ela_result:
         return {
             "key": "ela",
             "label": SIGNAL_LABELS["ela"],
             "available": False,
             "score": None,
-            "reason": "Editing analysis was unavailable and excluded from weighting.",
+            "direction": "unavailable",
+            "reason": "Editing analysis was unavailable and excluded.",
         }
 
     explanation = ela_result.get("explanation", {})
@@ -89,29 +102,33 @@ def _score_ela(ela_result: dict[str, Any] | None) -> dict[str, Any]:
     elevated_count = int(metrics.get("elevated_tile_count", 0))
 
     if pattern == "Uniform Compression":
-        score = 80.0
-        reason = "Compression error levels are uniform across the image."
-    elif pattern == "Broad Variance":
-        score = 56.0
+        # Uniform ELA occurs in BOTH real camera photos and single-pass AI images.
+        score = 52.0
+        direction = "neutral"
         reason = (
-            "Broad compression differences appear across detailed areas—common with sharp textures, "
-            "resizing, or non-JPEG formats."
+            "Compression error levels are uniform (neutral for AI vs. camera origin, as both "
+            "unmodified photos and AI images typically have uniform compression)."
         )
     elif pattern == "Localized Variance":
-        score = max(32.0, 48.0 - min(16.0, elevated_count * 2.0))
+        score = 42.0
+        direction = "cautious"
         reason = (
-            f"Found {elevated_count} localized area(s) with different compression levels; "
-            "could reflect editing, though high-contrast edges can also cause this."
+            f"Detected {elevated_count} localized area(s) with different compression levels; "
+            "may indicate editing, sharp edges, or resizing, not proof of AI generation."
         )
     else:
         score = 50.0
-        reason = "Compression analysis was inconclusive."
+        direction = "neutral"
+        reason = (
+            "Normal compression variations across textures or non-JPEG format (neutral 50/100)."
+        )
 
     return {
         "key": "ela",
         "label": SIGNAL_LABELS["ela"],
         "available": True,
         "score": round(score, 1),
+        "direction": direction,
         "reason": reason,
     }
 
@@ -119,7 +136,7 @@ def _score_ela(ela_result: dict[str, Any] | None) -> dict[str, Any]:
 def _score_ai_model(
     model_result: dict[str, Any] | None, key: str
 ) -> dict[str, Any]:
-    """Normalize an AI detector output onto a 0-100 trust-alignment scale."""
+    """Normalize an AI model output onto a 0-100 authentic-alignment scale."""
     label = SIGNAL_LABELS[key]
     if not model_result or not model_result.get("available"):
         err = (model_result or {}).get("error") or "Check was unavailable."
@@ -128,17 +145,34 @@ def _score_ai_model(
             "label": label,
             "available": False,
             "score": None,
+            "direction": "unavailable",
             "reason": f"Excluded from scoring ({err})",
         }
 
     auth_prob = float(model_result.get("authentic_probability", 0.5))
     ai_prob = float(model_result.get("ai_probability", 0.5))
-    score = max(0.0, min(100.0, auth_prob * 100.0))
-    cls_name = model_result.get("classification", "Uncertain")
+    uncertainty = model_result.get("uncertainty", "Moderate")
+    cls_name = model_result.get("classification", "Uncertain / Borderline")
+
+    raw_score = max(0.0, min(100.0, auth_prob * 100.0))
+    # Dampen extreme scores toward neutral 50 when the model itself reports High uncertainty
+    if uncertainty == "High":
+        score = 50.0 + (raw_score - 50.0) * 0.45
+    elif uncertainty == "Moderate":
+        score = 50.0 + (raw_score - 50.0) * 0.80
+    else:
+        score = raw_score
+
+    if "AI-Generated" in cls_name:
+        direction = "ai"
+    elif "Authentic" in cls_name:
+        direction = "authentic"
+    else:
+        direction = "neutral"
 
     reason = (
-        f"Rated '{cls_name}' ({auth_prob * 100:.0f}% natural photo alignment vs. "
-        f"{ai_prob * 100:.0f}% AI alignment)."
+        f"Rated '{cls_name}' (experimental indicator: {auth_prob * 100:.0f}% authentic alignment "
+        f"vs. {ai_prob * 100:.0f}% AI alignment; {uncertainty.lower()} uncertainty)."
     )
 
     return {
@@ -146,6 +180,7 @@ def _score_ai_model(
         "label": label,
         "available": True,
         "score": round(score, 1),
+        "direction": direction,
         "reason": reason,
     }
 
@@ -156,11 +191,7 @@ def compute_authenticity_score(
     ai_result: dict[str, Any] | None = None,
     weights: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Combine independent evidence sources transparently into a calibrated assessment.
-
-    Distinguishes individual model confidence from overall assessment confidence,
-    and returns ``Inconclusive`` when evidence is weak, conflicting, or unavailable.
-    """
+    """Combine independent evidence sources into one of three calibrated verdicts."""
     active_weights = dict(DEFAULT_WEIGHTS)
     if weights:
         for k, v in weights.items():
@@ -172,9 +203,9 @@ def compute_authenticity_score(
 
     raw_signals = [
         _score_ai_model(hf_raw, "huggingface"),
-        _score_ela(ela_result),
         _score_metadata(metadata_result),
         _score_ai_model(gem_raw, "gemini"),
+        _score_ela(ela_result),
     ]
 
     total_configured_weight = sum(active_weights.values()) or 1.0
@@ -211,23 +242,42 @@ def compute_authenticity_score(
 
     hf_ok = bool(hf_raw and hf_raw.get("available"))
     hf_cls = hf_raw.get("classification", "") if hf_ok else ""
+    hf_unc = hf_raw.get("uncertainty", "High") if hf_ok else "High"
+
     gem_ok = bool(gem_raw and gem_raw.get("available"))
     gem_cls = gem_raw.get("classification", "") if gem_ok else ""
+
     meta_integ = (metadata_result or {}).get("indicators", {}).get("integrity", "")
-    sw_edited = bool((metadata_result or {}).get("software", {}).get("is_editing_software"))
-    ela_pattern = (ela_result or {}).get("explanation", {}).get("pattern_label", "")
+    has_camera_hardware = bool(
+        (metadata_result or {}).get("camera", {}).get("make")
+        or (metadata_result or {}).get("camera", {}).get("model")
+    )
+    has_real_camera = has_camera_hardware and meta_integ in (
+        "Consistent",
+        "Modified Post-Capture",
+        "Edited / Software Tagged",
+    )
+
+    supporting_evidence: list[str] = []
+    conflicting_evidence: list[str] = []
+    main_reasons: list[str] = []
 
     if not available_scores:
         trust_score = 50.0
         coverage = 0.0
         signal_std = 0.0
+        assessment = VERDICT_INCONCLUSIVE
+        assessment_level = "neutral"
+        evidence_strength = "Weak"
         confidence = "Low"
         uncertainty = "High"
         uncertainty_level = "danger"
         show_score_percentage = False
-        assessment = "Inconclusive"
-        assessment_level = "neutral"
-        summary = "No verification checks could be completed for this image."
+        main_reasons.append("No automated verification checks were able to complete.")
+        summary = (
+            "We could not gather enough working checks to evaluate this image, "
+            "so the result is inconclusive."
+        )
     else:
         trust_score = round(max(0.0, min(100.0, trust_score_acc)), 1)
         coverage = available_weight_sum / total_configured_weight
@@ -235,24 +285,6 @@ def compute_authenticity_score(
         variance = sum((s - mean_s) ** 2 for s in available_scores) / len(available_scores)
         signal_std = math.sqrt(variance)
 
-        # Overall assessment confidence depends on both coverage and cross-signal agreement
-        if coverage < 0.45 or signal_std > 25.0:
-            confidence = "Low"
-            uncertainty = "High"
-            uncertainty_level = "danger"
-        elif coverage < 0.75 or signal_std > 16.0:
-            confidence = "Moderate"
-            uncertainty = "Moderate"
-            uncertainty_level = "warning"
-        else:
-            confidence = "High"
-            uncertainty = "Low"
-            uncertainty_level = "good"
-
-        # Only show calibrated percentage when evidence coverage is meaningful
-        show_score_percentage = coverage >= 0.40
-
-        ai_flagged = (meta_integ == "AI Tool Tagged") or (hf_cls == "AI-Generated")
         ai_conflict = (
             hf_ok
             and gem_ok
@@ -261,52 +293,139 @@ def compute_authenticity_score(
                 or (hf_cls == "Potentially Authentic" and gem_cls == "AI-Generated")
             )
         )
+        camera_vs_ai_conflict = has_real_camera and hf_cls == "AI-Generated"
+        ai_metadata_flag = meta_integ == "AI Tool Tagged"
 
-        if coverage < 0.40 or ai_conflict or signal_std > 26.0:
-            assessment = "Inconclusive"
-            assessment_level = "neutral"
-            summary = (
-                "Available signals are either too limited or conflict with one another to give a clear result. "
-                "Automated detection is not always accurate."
-            )
-        elif ai_flagged:
-            assessment = "Possible AI Generation"
+        hf_ai_prob = float(hf_raw.get("ai_probability", 0.5)) if hf_ok else 0.5
+        ai_corroborated = (gem_ok and gem_cls == "AI-Generated") or (hf_ai_prob >= 0.85)
+
+        # Determine one of the 3 final verdicts
+        if ai_metadata_flag:
+            assessment = VERDICT_AI
             assessment_level = "danger"
-            summary = (
-                "Some signs suggest this image may have been generated using AI. "
-                "However, automated detection is not always accurate and cannot guarantee authorship."
+        elif coverage < 0.50 or ai_conflict or camera_vs_ai_conflict or signal_std > 26.0:
+            assessment = VERDICT_INCONCLUSIVE
+            assessment_level = "neutral"
+        elif hf_ok and hf_cls == "AI-Generated" and hf_unc != "High" and ai_corroborated and trust_score <= 42.0:
+            assessment = VERDICT_AI
+            assessment_level = "danger"
+        elif (
+            trust_score >= 65.0
+            and (
+                (hf_ok and hf_cls == "Potentially Authentic")
+                or (has_real_camera and not (hf_ok and hf_cls == "AI-Generated"))
             )
-        elif sw_edited or ela_pattern == "Localized Variance" or meta_integ == "Anomalous":
-            assessment = "Possible Digital Editing"
-            assessment_level = "warning"
-            summary = (
-                "Some signs suggest this image may have been edited or re-saved with photo software. "
-                "Normal resizing, filters, or social media uploads can also cause similar patterns."
-            )
-        elif trust_score >= 68.0 and (hf_ok or coverage >= 0.60):
-            assessment = "Likely Authentic"
+        ):
+            assessment = VERDICT_AUTHENTIC
             assessment_level = "good"
+        else:
+            assessment = VERDICT_INCONCLUSIVE
+            assessment_level = "neutral"
+
+        # Populate Supporting vs Conflicting Evidence relative to verdict
+        for sig in signals_out:
+            if not sig["available"]:
+                continue
+            d = sig["direction"]
+            msg = f"{sig['label']}: {sig['reason']}"
+            if assessment == VERDICT_AUTHENTIC:
+                if d == "authentic":
+                    supporting_evidence.append(msg)
+                elif d in ("ai", "cautious"):
+                    conflicting_evidence.append(msg)
+            elif assessment == VERDICT_AI:
+                if d == "ai":
+                    supporting_evidence.append(msg)
+                elif d == "authentic":
+                    conflicting_evidence.append(msg)
+            else:
+                if d in ("authentic", "ai"):
+                    conflicting_evidence.append(msg)
+                else:
+                    supporting_evidence.append(msg)
+
+        # Evidence Strength (Strong / Moderate / Weak)
+        if assessment == VERDICT_INCONCLUSIVE or coverage < 0.50:
+            evidence_strength = "Weak"
+        elif (
+            coverage >= 0.70
+            and not conflicting_evidence
+            and (trust_score >= 74.0 or trust_score <= 30.0)
+        ):
+            evidence_strength = "Strong"
+        else:
+            evidence_strength = "Moderate"
+
+        # Overall assessment confidence & uncertainty
+        if evidence_strength == "Weak" or conflicting_evidence:
+            confidence = "Low"
+            uncertainty = "High"
+            uncertainty_level = "danger"
+        elif evidence_strength == "Moderate":
+            confidence = "Moderate"
+            uncertainty = "Moderate"
+            uncertainty_level = "warning"
+        else:
+            confidence = "High"
+            uncertainty = "Low"
+            uncertainty_level = "good"
+
+        show_score_percentage = coverage >= 0.50 and not ai_conflict and not camera_vs_ai_conflict
+
+        # Main reasons & plain-English summary
+        if assessment == VERDICT_AUTHENTIC:
+            if hf_cls == "Potentially Authentic":
+                main_reasons.append("The AI image detector did not find synthetic generation patterns.")
+            if has_real_camera:
+                main_reasons.append("Consistent camera hardware and capture-date metadata were present.")
+            if gem_cls == "Potentially Authentic":
+                main_reasons.append("Supplementary visual review aligned with natural photography.")
+            if not main_reasons:
+                main_reasons.append("Available signals leaned toward a natural image.")
             summary = (
-                "No strong signs of AI generation or manipulation were found across the completed checks. "
-                "Keep in mind that automated analysis cannot guarantee authenticity."
+                "No strong signs of AI generation were found across the completed checks. "
+                "This is an experimental indicator rather than guaranteed proof of authenticity."
+            )
+        elif assessment == VERDICT_AI:
+            if ai_metadata_flag:
+                main_reasons.append("File metadata explicitly names an AI image generator.")
+            if hf_cls == "AI-Generated":
+                main_reasons.append("The AI detection model flagged patterns associated with AI generation.")
+            if gem_cls == "AI-Generated":
+                main_reasons.append("Supplementary visual review noted synthetic-looking textures or details.")
+            summary = (
+                "Multiple indicators suggest this image may be AI-generated. "
+                "However, automated detection is not infallible and cannot prove origin with certainty."
             )
         else:
-            assessment = "Inconclusive"
-            assessment_level = "neutral"
+            if coverage < 0.50:
+                main_reasons.append("Too few detection checks were available to form a reliable conclusion.")
+            if ai_conflict:
+                main_reasons.append("The local AI detector and supplementary visual review disagreed.")
+            if camera_vs_ai_conflict:
+                main_reasons.append("Camera metadata was present, but the AI detector flagged synthetic patterns.")
+            if not main_reasons:
+                main_reasons.append("Signals sat in a borderline range (common with compressed or resized images).")
             summary = (
-                "Signals sit in a borderline range without strong evidence of either AI generation or camera origin."
+                "The available evidence is mixed, weak, or borderline, so we cannot reliably classify "
+                "this image as authentic or AI-generated."
             )
 
     return {
         "trust_score": trust_score,
+        "score_label": "Experimental Indicator (Uncalibrated)",
         "show_score_percentage": show_score_percentage,
         "assessment": assessment,
         "assessment_level": assessment_level,
+        "evidence_strength": evidence_strength,
         "confidence": confidence,
         "uncertainty": uncertainty,
         "uncertainty_level": uncertainty_level,
         "coverage": round(coverage, 3),
         "signal_std": round(signal_std, 2),
+        "main_reasons": main_reasons,
+        "supporting_evidence": supporting_evidence,
+        "conflicting_evidence": conflicting_evidence,
         "summary": summary,
         "signals": signals_out,
     }

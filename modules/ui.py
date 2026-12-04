@@ -331,60 +331,81 @@ def render_file_info_card(file_info: dict[str, str]) -> None:
 
 
 def render_overall_result_section(scoring_result: dict[str, Any]) -> dict[str, float]:
-    """Render the top overall assessment card with calibrated trust indicator."""
+    """Render the clear final conclusion card with 3 distinct verdicts and evidence breakdown."""
     st.markdown('<div id="overall-result"></div>', unsafe_allow_html=True)
 
-    assessment = scoring_result.get("assessment", "Inconclusive")
+    assessment = scoring_result.get("assessment", "INCONCLUSIVE")
     level = scoring_result.get("assessment_level", "neutral")
     score = float(scoring_result.get("trust_score", 50.0))
     show_pct = bool(scoring_result.get("show_score_percentage", False))
-    confidence = scoring_result.get("confidence", "Low")
+    strength = scoring_result.get("evidence_strength", "Weak")
     summary = scoring_result.get("summary", "")
+    main_reasons = scoring_result.get("main_reasons") or []
+    supporting = scoring_result.get("supporting_evidence") or []
+    conflicting = scoring_result.get("conflicting_evidence") or []
 
     icon_map = {
-        "Likely Authentic": "&#9989;",
-        "Possible AI Generation": "&#129302;",
-        "Possible Digital Editing": "&#9998;&#65039;",
-        "Inconclusive": "&#128269;",
+        "LIKELY AUTHENTIC": "&#9989;",
+        "LIKELY AI-GENERATED": "&#129302;",
+        "INCONCLUSIVE": "&#128269;",
     }
     icon_html = icon_map.get(assessment, "&#128269;")
 
     if level == "good":
         bar_bg = "linear-gradient(90deg, #42563A, #739463)"
-    elif level == "warning":
-        bar_bg = "linear-gradient(90deg, #E8793E, #F2A87C)"
+        card_border = "#42563A"
     elif level == "danger":
         bar_bg = "linear-gradient(90deg, #C65D2E, #E8793E)"
+        card_border = "#C65D2E"
     else:
         bar_bg = "linear-gradient(90deg, #73796B, #A7AD9F)"
+        card_border = "#C9D9A9"
+
+    strength_level = {"Strong": "good", "Moderate": "warning", "Weak": "neutral"}.get(
+        strength, "neutral"
+    )
 
     score_block = (
-        f'<div style="font-size:2rem;font-weight:800;color:#252A22;line-height:1.1;" class="mono-text">{score:.0f}%</div>'
+        f'<div style="font-size:1.9rem;font-weight:800;color:#252A22;line-height:1.1;" class="mono-text">{score:.0f}%</div>'
         if show_pct
-        else '<div style="font-size:1.1rem;font-weight:700;color:#73796B;">Unverified</div>'
+        else '<div style="font-size:1.05rem;font-weight:700;color:#73796B;">Inconclusive</div>'
+    )
+
+    reasons_html = "".join(
+        f"<li style='margin-bottom:0.2rem;'>{html.escape(r)}</li>" for r in main_reasons
+    )
+    supp_html = (
+        "".join(f"<li style='margin-bottom:0.2rem;'>{html.escape(s)}</li>" for s in supporting)
+        if supporting
+        else "<li style='color:#73796B;'>No strong supporting signals recorded.</li>"
+    )
+    conf_html = (
+        "".join(f"<li style='margin-bottom:0.2rem;'>{html.escape(c)}</li>" for c in conflicting)
+        if conflicting
+        else "<li style='color:#73796B;'>No conflicting signals detected.</li>"
     )
 
     st.markdown(
         f"""
-        <div class="mythora-card" style="border-color:#C9D9A9;padding:1.5rem 1.65rem;">
+        <div class="mythora-card" style="border-color:{card_border};border-width:1.5px;padding:1.5rem 1.65rem;">
             <div class="mythora-card-header" style="margin-bottom:0.85rem;">
                 <div>
                     <div style="font-size:0.74rem;text-transform:uppercase;letter-spacing:0.08em;color:#73796B;font-weight:700;">
-                        Overall Assessment
+                        Final Conclusion
                     </div>
                     <div style="display:flex;align-items:center;gap:0.65rem;margin-top:0.25rem;flex-wrap:wrap;">
                         <span style="font-size:1.65rem;">{icon_html}</span>
-                        <span style="font-size:1.65rem;font-weight:800;letter-spacing:-0.02em;color:#252A22;">
+                        <span style="font-size:1.55rem;font-weight:800;letter-spacing:-0.02em;color:#252A22;">
                             {html.escape(assessment)}
                         </span>
-                        <span class="status-badge {html.escape(level)}">
-                            Assessment Confidence: {html.escape(confidence)}
+                        <span class="status-badge {strength_level}">
+                            Evidence Strength: {html.escape(strength)}
                         </span>
                     </div>
                 </div>
                 <div style="text-align:right;">
-                    <div style="font-size:0.72rem;text-transform:uppercase;letter-spacing:0.06em;color:#73796B;font-weight:700;">
-                        Trust Indicator
+                    <div style="font-size:0.7rem;text-transform:uppercase;letter-spacing:0.06em;color:#73796B;font-weight:700;">
+                        Experimental Indicator
                     </div>
                     {score_block}
                 </div>
@@ -392,23 +413,44 @@ def render_overall_result_section(scoring_result: dict[str, Any]) -> dict[str, f
             <div class="progress-track">
                 <div class="progress-fill-animated" style="width:{score if show_pct else 50:.1f}%;background:{bar_bg};"></div>
             </div>
-            <p style="color:#252A22;font-size:0.95rem;margin:0;line-height:1.6;">
+            <p style="color:#252A22;font-size:0.95rem;margin:0 0 0.85rem 0;line-height:1.6;">
                 {html.escape(summary)}
             </p>
+            <div style="font-size:0.75rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:#42563A;margin-bottom:0.25rem;">
+                Main Reasons
+            </div>
+            <ul style="margin:0 0 0.9rem 0;padding-left:1.15rem;color:#252A22;font-size:0.88rem;line-height:1.5;">
+                {reasons_html}
+            </ul>
+            <div class="info-grid">
+                <div class="info-item">
+                    <div class="info-label">Supporting Evidence</div>
+                    <ul style="margin:0.25rem 0 0 0;padding-left:1rem;font-size:0.82rem;color:#252A22;line-height:1.45;">
+                        {supp_html}
+                    </ul>
+                </div>
+                <div class="info-item">
+                    <div class="info-label">Conflicting Evidence</div>
+                    <ul style="margin:0.25rem 0 0 0;padding-left:1rem;font-size:0.82rem;color:#252A22;line-height:1.45;">
+                        {conf_html}
+                    </ul>
+                </div>
+            </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
     weights = {
-        "huggingface": 0.40,
-        "ela": 0.25,
+        "huggingface": 0.50,
         "metadata": 0.20,
-        "gemini": 0.15,
+        "gemini": 0.20,
+        "ela": 0.10,
     }
-    with st.expander("View technical details — How this assessment was calculated", expanded=False):
+    with st.expander("View technical details — How this conclusion was calculated", expanded=False):
         st.caption(
-            "Signals are combined with calibrated weights. Unavailable checks are excluded rather than penalized."
+            "Signals are evaluated independently and combined with transparent weights. "
+            "Scores are experimental indicators, not calibrated probabilities."
         )
         for sig in scoring_result.get("signals", []):
             if sig.get("available") and sig.get("score") is not None:
@@ -423,13 +465,13 @@ def render_overall_result_section(scoring_result: dict[str, Any]) -> dict[str, f
         st.caption("Adjust evidence weights:")
         c1, c2, c3, c4 = st.columns(4)
         with c1:
-            weights["huggingface"] = st.slider("AI Generation", 0.0, 1.0, 0.40, 0.05, key="w_hf")
+            weights["huggingface"] = st.slider("AI Generation", 0.0, 1.0, 0.50, 0.05, key="w_hf")
         with c2:
-            weights["ela"] = st.slider("Image Editing", 0.0, 1.0, 0.25, 0.05, key="w_ela")
-        with c3:
             weights["metadata"] = st.slider("Image Info", 0.0, 1.0, 0.20, 0.05, key="w_meta")
+        with c3:
+            weights["gemini"] = st.slider("Visual Review", 0.0, 1.0, 0.20, 0.05, key="w_gem")
         with c4:
-            weights["gemini"] = st.slider("Visual Review", 0.0, 1.0, 0.15, 0.05, key="w_gem")
+            weights["ela"] = st.slider("Image Editing", 0.0, 1.0, 0.10, 0.05, key="w_ela")
 
     return weights
 

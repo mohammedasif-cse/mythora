@@ -28,7 +28,7 @@ import streamlit as st
 
 HF_MODEL_ID = "Ateeqq/ai-vs-human-image-detector"
 GEMINI_MODEL_ID = "gemini-2.5-flash"
-LOGIT_TEMPERATURE = 1.5
+LOGIT_TEMPERATURE = 1.8
 HF_TIMEOUT_SEC = 45
 GEMINI_TIMEOUT_SEC = 22
 
@@ -106,8 +106,12 @@ def _load_hf_model() -> tuple[Any, Any, str]:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     device_label = "GPU (CUDA)" if device == "cuda" else "CPU"
 
-    processor = AutoImageProcessor.from_pretrained(HF_MODEL_ID)
-    model = AutoModelForImageClassification.from_pretrained(HF_MODEL_ID)
+    try:
+        processor = AutoImageProcessor.from_pretrained(HF_MODEL_ID, local_files_only=True)
+        model = AutoModelForImageClassification.from_pretrained(HF_MODEL_ID, local_files_only=True)
+    except OSError:
+        processor = AutoImageProcessor.from_pretrained(HF_MODEL_ID)
+        model = AutoModelForImageClassification.from_pretrained(HF_MODEL_ID)
     model.to(device)
     model.eval()
     return processor, model, device_label
@@ -127,8 +131,17 @@ def _is_human_label(label: str) -> bool:
     )
 
 
+def _center_square_crop(image: Image.Image) -> Image.Image:
+    """Return an aspect-preserving center square crop for multi-view inference."""
+    w, h = image.size
+    side = min(w, h)
+    left = (w - side) // 2
+    top = (h - side) // 2
+    return image.crop((left, top, left + side, top + side))
+
+
 def _run_hf_detector(image: Image.Image) -> dict[str, Any]:
-    """Run local SigLIP image classification with calibrated temperature scaling."""
+    """Run local SigLIP image classification with multi-crop consistency and temperature scaling."""
     try:
         import torch
         import transformers  # noqa: F401
@@ -146,13 +159,21 @@ def _run_hf_detector(image: Image.Image) -> dict[str, Any]:
     try:
         processor, model, device_label = _load_hf_model()
         rgb_image = _ensure_rgb(image)
-        inputs = processor(images=rgb_image, return_tensors="pt")
+        w, h = rgb_image.size
+        views = [rgb_image]
+        # Add aspect-preserving center crop for non-square or larger images
+        if min(w, h) >= 256 and abs(w - h) > 16:
+            views.append(_center_square_crop(rgb_image))
+
+        inputs = processor(images=views, return_tensors="pt")
         device = next(model.parameters()).device
         inputs = {k: v.to(device) for k, v in inputs.items()}
 
         with torch.no_grad():
             logits = model(**inputs).logits
-            scaled_probs = torch.softmax(logits / LOGIT_TEMPERATURE, dim=-1)[0].cpu().tolist()
+            per_view_probs = torch.softmax(logits / LOGIT_TEMPERATURE, dim=-1).cpu().tolist()
+            avg_logits = logits.mean(dim=0, keepdim=True)
+            scaled_probs = torch.softmax(avg_logits / LOGIT_TEMPERATURE, dim=-1)[0].cpu().tolist()
     except Exception as exc:
         return {
             "available": False,
@@ -182,9 +203,24 @@ def _run_hf_detector(image: Image.Image) -> dict[str, Any]:
         ai_prob = 0.5
         authentic_prob = 0.5
 
+    # Check crop-vs-full agreement; elevate uncertainty if views diverge significantly
+    view_spread = 0.0
+    if len(per_view_probs) > 1:
+        ai_idx = next(
+            (i for i in range(len(scaled_probs)) if _is_ai_label(str(id2label.get(i, id2label.get(str(i), ""))))),
+            0,
+        )
+        view_ai_scores = [vp[ai_idx] for vp in per_view_probs]
+        view_spread = max(view_ai_scores) - min(view_ai_scores)
+
     classification = _classify_from_probability(ai_prob)
     confidence = max(ai_prob, authentic_prob)
     uncertainty = _compute_uncertainty(ai_prob)
+    if view_spread > 0.25 and uncertainty == "Low":
+        uncertainty = "Moderate"
+    elif view_spread > 0.40:
+        uncertainty = "High"
+        classification = "Uncertain / Borderline"
 
     return {
         "available": True,
@@ -196,6 +232,8 @@ def _run_hf_detector(image: Image.Image) -> dict[str, Any]:
         "ai_probability": round(ai_prob, 4),
         "authentic_probability": round(authentic_prob, 4),
         "uncertainty": uncertainty,
+        "view_spread": round(view_spread, 4),
+        "is_calibrated": False,
         "raw_scores": raw_scores,
     }
 

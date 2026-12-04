@@ -239,18 +239,20 @@ def generate_report(analysis_results: dict[str, Any]) -> bytes:
     story.append(Paragraph("2. Overall Trust Score &amp; Signal Contributions", s_section))
     trust_score = scoring.get("trust_score", 50.0)
     show_pct = scoring.get("show_score_percentage", True)
-    assessment = scoring.get("assessment", "Inconclusive")
+    assessment = scoring.get("assessment", "INCONCLUSIVE")
+    strength = scoring.get("evidence_strength", "Weak")
     confidence = scoring.get("confidence", "Moderate")
     uncertainty = scoring.get("uncertainty", "Moderate")
     coverage_pct = float(scoring.get("coverage", 0.0)) * 100.0
-    score_str = f"{trust_score:.1f} / 100" if show_pct else "Unverified (Inconclusive)"
+    score_str = f"{trust_score:.1f} / 100 (Experimental)" if show_pct else "Inconclusive"
 
     score_banner = Table(
         [
             [
                 Paragraph(
-                    f"<b>Overall Trust Indicator:</b> <font size='13' color='#42563A'><b>{_esc(score_str)}</b></font><br/>"
-                    f"<b>Assessment:</b> {_esc(assessment)}",
+                    f"<b>Experimental Indicator:</b> <font size='12' color='#42563A'><b>{_esc(score_str)}</b></font><br/>"
+                    f"<b>Final Verdict:</b> {_esc(assessment)}<br/>"
+                    f"<b>Evidence Strength:</b> {_esc(strength)}",
                     s_body,
                 ),
                 Paragraph(
